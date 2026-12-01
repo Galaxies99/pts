@@ -1,5 +1,13 @@
 # 本地验证记录
 
+## 2026-11-20：flip 原始权重与复现入口
+
+- flip 默认绑定本地专用原始非 RTC `fixed_15hz/49999`，使用其对应的
+  `magikonki/flip_fp2_v3_selected_fixed_15hz` norm stats，不混用旧 99999 或 RTC 配置。
+- 新增 checkpoint 训练配置握手校验、按任务默认 checkpoint 的服务入口及配置矩阵测试。
+- 当前 M-VELA 客户端环境运行 47 项自动化测试；flip 2 秒完整 mock 试次正常超时并清理。
+- 当前可访问环境没有 OpenPI/JAX 推理运行时，未加载权重到 GPU、未做真实模型推理或真机验证。
+
 日期：2026-11-16（UTC）。这是实现验证记录，不是论文性能复现报告。
 
 **环境复用**：`/mnt/work/shidong/repos/openpi/.venv/bin/python`，Python 3.11.15；该 venv 使用 `/mnt/work/shidong/envs/forcevla` 的系统包。本次没有创建 conda 环境或安装/升级依赖。

@@ -1,7 +1,7 @@
-from dataclasses import dataclass, field
 import json
-from types import ModuleType, SimpleNamespace
 import sys
+from dataclasses import dataclass, field
+from types import ModuleType, SimpleNamespace
 
 import pytest
 

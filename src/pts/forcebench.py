@@ -7,28 +7,38 @@ expanded along the predicted pose path at the existing driver command rate.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
-from dataclasses import asdict, replace
 import inspect
 import json
 import math
-from pathlib import Path
 import time
+from collections import deque
+from dataclasses import asdict, replace
+from pathlib import Path
 
 import numpy as np
-from scipy.spatial.transform import Rotation
-
 from forcebench.runner.adapters import ActionAdapter, ObservationAdapter
 from forcebench.runner.execution import MotionExecutor, ScheduledPose
 from forcebench.runner.lifecycle import (
-    StandardRunner, RunnerResult, _HookDispatcher,
-    _reject_stale_observation, _validate_policy_waypoints, _validate_scheduled_poses,
+    RunnerResult,
+    StandardRunner,
+    _HookDispatcher,
+    _reject_stale_observation,
+    _validate_policy_waypoints,
+    _validate_scheduled_poses,
 )
+from scipy.spatial.transform import Rotation
 
 from .clock import ProgressHistory
 from .core import PTSEngine
 from .paths import AbsolutePosePath
 from .settings import RobotSettings
+
+
+def _clamp_norm(vec: np.ndarray, limit: float) -> np.ndarray:
+    norm = float(np.linalg.norm(vec))
+    if norm <= limit or norm <= 1e-12:
+        return vec.copy()
+    return vec * (limit / norm)
 
 
 async def call_io(function, *args):
@@ -48,6 +58,8 @@ def check_server_metadata(metadata, settings):
     if settings.task is not None and metadata.get("task") != settings.task:
         raise ValueError(f"server task must match {settings.task}")
     pts = metadata.get("pts", {})
+    if settings.train_config is not None and pts.get("config") != settings.train_config:
+        raise ValueError(f"server config {pts.get('config')!r} != required {settings.train_config!r}")
     if pts.get("decoder") != settings.decoder:
         raise ValueError(f"server decoder {pts.get('decoder')!r} != required {settings.decoder!r}; use pts.server")
     expected_steps = 1 if settings.decoder == "zero_noise_one_step" else 10
@@ -94,7 +106,6 @@ class PTSRunner(StandardRunner):
         inference = sampler = None
         hooks = _HookDispatcher()
         log = None
-        error = None
         planner_steps = commands_sent = 0
         io_lock = asyncio.Lock()
         states = deque(maxlen=max(100, int((self.profile.state_sample_hz or 200) * 10)))
@@ -137,7 +148,8 @@ class PTSRunner(StandardRunner):
             self.observation_adapter = self.observation_adapter or ObservationAdapter(protocol=capabilities, runner=accepted)
             self.action_adapter = self.action_adapter or ActionAdapter(protocol=capabilities, runner=accepted)
             emit("metadata", settings=asdict(settings), profile=asdict(self.profile),
-                 server=self.transport.server_metadata, rotation_adaptation="SO3_relative_continuation")
+                 server=self.transport.server_metadata, rotation_adaptation="SO3_relative_continuation",
+                 pose_anchoring="forward_path_projection_reconciliation")
             if not camera_started:
                 camera_started = True
                 await call_io(self.camera_hub.start)
@@ -198,14 +210,14 @@ class PTSRunner(StandardRunner):
                 oldest = min(timestamps)
                 _reject_stale_observation(oldest, limit_s=settings.max_input_age_s, context="PTS input")
                 token = engine.begin_request(progress.at(observed_at))
-                # Snapshot preparation and inference are asynchronous. Progress during
-                # image preprocessing is counted as well as network/model latency.
-                observation = await asyncio.to_thread(self.observation_adapter.adapt, state.as_mapping(), frames)
+                # Adapt inline (~2 ms for 224x224 cv2 resize) so the inference RPC hits
+                # the wire immediately instead of waiting on a thread-pool wakeup.
+                observation = self.observation_adapter.adapt(state.as_mapping(), frames)
                 request_time = time.monotonic()
                 emit("request", sequence=token.sequence, observed_at=observed_at,
                      observed_progress=token.consumed_at_observation)
                 raw = await asyncio.wait_for(self.transport.infer(observation), settings.inference_timeout_s)
-                waypoints = await asyncio.to_thread(self.action_adapter.adapt, raw)
+                waypoints = self.action_adapter.adapt(raw)
                 if len(waypoints) != int(self.transport.server_metadata["pts"]["action_horizon"]):
                     raise ValueError("returned horizon differs from the model metadata")
                 _validate_policy_waypoints(self.profile, state.position, state.quaternion, waypoints)
@@ -227,6 +239,16 @@ class PTSRunner(StandardRunner):
 
             action_period = 1 / settings.action_hz
             driver_period = 1 / self.profile.control_hz
+            ticks_per_action = self.profile.control_hz / settings.action_hz
+            max_reconcile_pos = min(0.010, 0.5 * (self.profile.max_vel / settings.action_hz))
+            if self.profile.max_command_step_m is not None:
+                max_reconcile_pos = min(max_reconcile_pos, 0.5 * float(self.profile.max_command_step_m) * ticks_per_action)
+            max_reconcile_rad = min(0.08, 0.5 * (self.profile.max_angular_vel / settings.action_hz))
+            if self.profile.max_command_step_rad is not None:
+                max_reconcile_rad = min(max_reconcile_rad, 0.5 * float(self.profile.max_command_step_rad) * ticks_per_action)
+            # Forward projection window (in 1x path steps) accommodates natural controller tracking lead
+            # along the curve without rewinding on chunk switch, while clamping off-path/corner overshoot.
+            anchor_lookahead_steps = 6.0
             segment = None
             next_tick = time.monotonic()
             previous_width = None
@@ -240,12 +262,16 @@ class PTSRunner(StandardRunner):
                 # can be installed. Inside it, use its *piecewise* pose path, not a
                 # straight chord between endpoints that would cut corners.
                 if segment is not None:
-                    command, path, t0, total0, position0, rotation0 = segment
+                    command, path, t0, total0, position0, rotation0, corr_pos, corr_rot = segment
                     fraction = min(1.0, max(0.0, (now - t0) / action_period))
                     if command.rate > 0:
                         delta = path.delta(command.start, command.start + command.rate * fraction)
-                        position = position0 + delta[:3]
-                        rotation = Rotation.from_rotvec(delta[3:]) * rotation0
+                        position = position0 + delta[:3] + corr_pos * fraction
+                        rotation = (
+                            Rotation.from_rotvec(delta[3:])
+                            * Rotation.from_rotvec(corr_rot * fraction)
+                            * rotation0
+                        )
                     else:
                         position, rotation = position0, rotation0
                     extras = {} if command.gripper is None else {"gripper": command.gripper}
@@ -270,9 +296,18 @@ class PTSRunner(StandardRunner):
                         latencies.append(math.ceil(age_s * settings.action_hz))
                         engine.set_latency(max(math.ceil(settings.initial_latency_s * settings.action_hz), max(latencies)))
                         consumed = engine.accept(token, path)
+                        p_proj, pos_proj = path.closest_forward_point(
+                            anchor_position, engine.position, max_lookahead=anchor_lookahead_steps
+                        )
+                        res_pos = pos_proj - anchor_position
+                        res_rot = (path.orientation(p_proj) * anchor_rotation.inv()).as_rotvec()
                         emit("switch", sequence=token.sequence, entry_progress=consumed,
                              total_consumed=engine.total_consumed, observation_age_s=age_s,
-                             infer_latency_ms=latency_ms, latency_steps=engine.latency_steps)
+                             infer_latency_ms=latency_ms, latency_steps=engine.latency_steps,
+                             anchor_proj_lead=float(p_proj - engine.position),
+                             anchor_residual_m=float(np.linalg.norm(res_pos)),
+                             anchor_residual_xyz=res_pos.tolist(),
+                             anchor_residual_rad=float(np.linalg.norm(res_rot)))
                     if inference is None and engine.request_due:
                         inference = asyncio.create_task(infer_chunk())
                         # Give snapshot capture a chance before scheduling the next step.
@@ -286,11 +321,26 @@ class PTSRunner(StandardRunner):
                         previous_width = (state.timestamp, float(width))
                     total0 = engine.total_consumed
                     command = engine.step(gripper_speed=speed)
-                    segment = (command, engine.path, time.monotonic(), total0, anchor_position.copy(), anchor_rotation)
+                    if command.rate > 0 and isinstance(engine.path, AbsolutePosePath):
+                        p_proj, pos_proj = engine.path.closest_forward_point(
+                            anchor_position, command.start, max_lookahead=anchor_lookahead_steps
+                        )
+                        res_pos = pos_proj - anchor_position
+                        res_rot = (engine.path.orientation(p_proj) * anchor_rotation.inv()).as_rotvec()
+                        corr_pos = _clamp_norm(res_pos, max_reconcile_pos)
+                        corr_rot = _clamp_norm(res_rot, max_reconcile_rad)
+                    else:
+                        corr_pos = np.zeros(3, dtype=np.float64)
+                        corr_rot = np.zeros(3, dtype=np.float64)
+                    segment = (
+                        command, engine.path, time.monotonic(), total0,
+                        anchor_position.copy(), anchor_rotation, corr_pos, corr_rot,
+                    )
                     emit("step", tick=engine.tick - 1, rate=command.rate, start=command.start, end=command.end,
                          reason=command.reason, gripper_window=command.gripper_window,
                          feasibility_cap=command.feasibility_cap, gripper=command.gripper,
-                         arm_delta=command.arm.tolist(), has_plan=engine.path is not None)
+                         arm_delta=command.arm.tolist(), has_plan=engine.path is not None,
+                         reconcile_pos_m=float(np.linalg.norm(corr_pos)))
                     # Match the paper: the gripper command at the END of the
                     # consumed interval is issued with this step's arm command.
                     pose = ScheduledPose(anchor_position, anchor_rotation.as_quat(), 0,
@@ -309,7 +359,6 @@ class PTSRunner(StandardRunner):
                 deadline = min(next_tick, segment[2] + action_period) if segment is not None else next_tick
                 await asyncio.sleep(max(0.0, deadline - time.monotonic()))
         except BaseException as exc:
-            error = exc
             if log:
                 emit("cancelled" if isinstance(exc, asyncio.CancelledError) else "error",
                      kind=type(exc).__name__, message=str(exc))

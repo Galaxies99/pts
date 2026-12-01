@@ -4,11 +4,10 @@ Only process-local dataclass copies are changed; shared OpenPI configs and model
 transforms are left intact. Unknown configurations require explicit metadata.
 """
 
-from dataclasses import replace
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
-
 
 TASKS = {
     "flip": ("pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz",
@@ -50,6 +49,7 @@ def adapt_config(config, checkpoint):
             raise ValueError(f"conflicting training metadata for {key}: {metadata[key]!r}")
         metadata[key] = expected
     metadata.update(contract_source="checked_flexiv_15hz_overlay_v1", norm_stats_asset=repo,
+                    train_config=config.name,
                     output_action_dim=7, camera_order=["global", "wrist"])
     return replace(config, policy_metadata=metadata)
 

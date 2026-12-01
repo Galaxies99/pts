@@ -1,11 +1,10 @@
 """Synthetic fixtures only: no robot SDK, pretrained model or task-success claim."""
 
 import asyncio
-from dataclasses import replace
 import time
+from dataclasses import replace
 
 import numpy as np
-
 from forcebench.runner.execution import MockRobotDriver
 
 
@@ -20,13 +19,14 @@ class FreshMockRobot(MockRobotDriver):
 
 
 class MockTransport:
-    def __init__(self, capabilities=None, *, delay=0.12, horizon=50, decoder="zero_noise_one_step", task=None):
+    def __init__(self, capabilities=None, *, delay=0.12, horizon=50, decoder="zero_noise_one_step", task=None,
+                 train_config="SYNTHETIC_FIXTURE"):
         self.capabilities = capabilities or {}
         self.delay, self.horizon = delay, horizon
         self.server_metadata = {"task": task, "control_frequency_hz": 15, "pts": {
             "decoder": decoder, "num_steps": 1 if decoder == "zero_noise_one_step" else 10,
             "action_horizon": horizon, "action_dim": 32, "action_space": "absolute_tcp",
-            "config": "SYNTHETIC_FIXTURE", "checkpoint": None,
+            "config": train_config, "checkpoint": None,
         }}
         self.closed = False
         self.requests = []

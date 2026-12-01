@@ -1,0 +1,36 @@
+task: polish
+train_config: pi05_flexiv_1arm_2cam_polish_curve_v4_15hz
+checkpoint: /home/noematrix/shirun_ckpt/polish_curve_v4_15hz/pi05/49999
+action_hz: 15.0
+replan_steps: 8
+rate_cap: 2.0
+rate_grid: 0.25
+initial_latency_s: 0.15
+latency_window: 32
+gripper_min_s: 0.1
+gripper_max_s: 0.6
+gripper_speed_threshold: 0.02
+gripper_width_to_finger_speed: 0.5
+gripper_command_threshold: 0.02
+max_input_age_s: 0.25
+max_observation_age_s: 1.0
+inference_timeout_s: 5.0
+observation_camera: global
+max_state_camera_skew_s: 0.15
+decoder: zero_noise_one_step
+actuator:
+  units: metres_per_action_step
+  positive:
+  - 0.010
+  - 0.010
+  - 0.010
+  negative:
+  - 0.010
+  - 0.010
+  - 0.010
+  max_translation_norm: 0.010
+  source: /home/noematrix/shidong_workspace/pts/measured_polish_pulses.csv; conservative
+    0.010 m/step (<0.7% steady error) with 3D norm cap to bound Flexiv dynamic braking
+    lag under max_acc=0.5 m/s^2
+notes: Conservative dynamic-lag-bounded box from measured Flexiv pulse CSV (safe above
+  8.54 mm max 1x step).

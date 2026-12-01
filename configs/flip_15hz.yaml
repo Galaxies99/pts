@@ -1,4 +1,6 @@
 task: flip
+train_config: pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz
+checkpoint: /home/noematrix/data/forcebench_datasets/checkpoints/flip_fp2_v3_selected/pi0.5/pi05_flexiv_1arm_2cam_flip_fp2_v3_selected_fixed_15hz/flip_fp2_v3_selected_fixed_15hz/49999
 # Bring-up profile: deterministic one-step + async 1x. Select acceleration on
 # development layouts AFTER providing a measured actuator box for this robot.
 action_hz: 15.0

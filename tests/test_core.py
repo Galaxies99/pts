@@ -143,6 +143,33 @@ def test_absolute_orientation_composes_noncommuting_rotations():
         current = Rotation.from_rotvec(p.delta(a, b)[3:]) * current
     assert (current * r[-1].inv()).magnitude() < 1e-12
     assert p.angular_travel(0, 2) > np.linalg.norm(p.delta(0, 2)[3:])
+    np.testing.assert_allclose(p.position(0.0), [0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(p.position(0.5), [0.5, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(p.position(1.5), [1.0, 0.5, 0], atol=1e-12)
+    np.testing.assert_allclose(p.position(1.75) - p.position(0.25), p.delta(0.25, 1.75)[:3], atol=1e-12)
+
+
+def test_forward_path_projection_preserves_lead_and_clamps_offpath_and_corners():
+    # Path moves +x for 4 steps (0 -> 0.04 m), then turns +y (corner at x=0.04 m).
+    pts = [[0.01, 0, 0], [0.02, 0, 0], [0.03, 0, 0], [0.04, 0, 0],
+           [0.04, 0.01, 0], [0.04, 0.02, 0], [0.04, 0.03, 0]]
+    quats = np.tile([0, 0, 0, 1.0], (len(pts), 1))
+    path = AbsolutePosePath(pts, quats, [0] * len(pts), anchor_position=[0, 0, 0], anchor_quaternion=[0, 0, 0, 1])
+
+    # 1. Forward lead along straight segment -> exact zero residual (no backward pullback).
+    p_lead, x_lead = path.closest_forward_point([0.025, 0.0, 0.0], start=0.5, max_lookahead=6.0)
+    assert p_lead == pytest.approx(2.5)
+    np.testing.assert_allclose(x_lead, [0.025, 0.0, 0.0], atol=1e-12)
+
+    # 2. Forward lead + perpendicular Z windup (-0.005 m) -> cancels only Z, zero X pullback!
+    p_z, x_z = path.closest_forward_point([0.025, 0.0, -0.005], start=0.5, max_lookahead=6.0)
+    assert p_z == pytest.approx(2.5)
+    np.testing.assert_allclose(x_z, [0.025, 0.0, 0.0], atol=1e-12)
+
+    # 3. Overshoot past corner (x = 0.055 m > corner 0.04 m) -> clamped cleanly back to corner!
+    p_cor, x_cor = path.closest_forward_point([0.055, 0.0, 0.0], start=2.0, max_lookahead=6.0)
+    assert p_cor == pytest.approx(4.0)
+    np.testing.assert_allclose(x_cor, [0.04, 0.0, 0.0], atol=1e-12)
 
 
 def test_progress_history_interpolation_holds_and_expiry():

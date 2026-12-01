@@ -1,4 +1,6 @@
 task: polish
+train_config: pi05_flexiv_1arm_2cam_polish_curve_v4_15hz
+checkpoint: /home/noematrix/shirun_ckpt/polish_curve_v4_15hz/pi05/49999
 # Bring-up profile: deterministic one-step + async 1x. Select acceleration on
 # development layouts AFTER providing a measured actuator box for this robot.
 action_hz: 15.0

@@ -2,26 +2,34 @@
 
 import argparse
 import asyncio
-from dataclasses import asdict, replace
+import importlib.util
 import json
 import math
-import importlib.util
-from pathlib import Path
 import time
+from dataclasses import asdict, replace
+from pathlib import Path
 
 import numpy as np
 
 from .settings import load_settings
-from .trial import (Trial, add_trial_arguments, atomic_json, install_interrupt,
-                    remove_interrupt, session_name, supervise)
+from .trial import (
+    Trial,
+    add_trial_arguments,
+    atomic_json,
+    install_interrupt,
+    remove_interrupt,
+    session_name,
+    supervise,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 async def warmup(managed, settings, timeout):
     """Compile with synthetic inputs BEFORE opening robot/cameras; discard output."""
-    from forcebench.runner.adapters import ObservationAdapter, ActionAdapter
+    from forcebench.runner.adapters import ActionAdapter, ObservationAdapter
     from forcebench.runner.execution import RobotState
+
     from .forcebench import check_server_metadata
 
     capabilities = await managed.transport.connect()
@@ -51,6 +59,7 @@ async def run_trial(args):
     from forcebench.config import load_run_configuration
     from forcebench.orchestrator.runtime import build_standardized_runtime
     from forcebench.runner.transport import OpenPIWebSocketPolicyClient
+
     from .forcebench import PTSRunner
     from .mock import FreshMockRobot, MockTransport
 
@@ -76,6 +85,9 @@ async def run_trial(args):
     run_config = args.run_config or Path(args.forcebench_root) / "configs/runs" / {
         "flip": "flipping_pi05.yaml", "polish": "polish_curve_v4_pi05.yaml"}[args.task]
     resolved = load_run_configuration(run_config)
+    if args.setup_id < 0:
+        raise ValueError("setup_id must be nonnegative")
+    resolved = replace(resolved, setup_idx=args.setup_id)
     if resolved.layers["task"]["name"] != {"flip": "flipping", "polish": "polish_curve_v4"}[args.task]:
         raise ValueError("ForceBench run config does not match --task")
     # This resolved object belongs to this process. Existing YAML files stay intact.
@@ -87,7 +99,7 @@ async def run_trial(args):
     settings.box(resolved.runner_execution_profile())
     if mode == "mock":
         transport = MockTransport(resolved.policy_protocol_config(), delay=args.mock_latency,
-                                  decoder=settings.decoder, task=args.task)
+                                  decoder=settings.decoder, task=args.task, train_config=settings.train_config)
     else:
         transport = OpenPIWebSocketPolicyClient(args.endpoint, timeout=args.warmup_timeout,
                                                capabilities=resolved.policy_protocol_config())

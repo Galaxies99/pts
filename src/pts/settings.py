@@ -1,7 +1,7 @@
 """Real-robot settings. Units here are metres, radians and seconds."""
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -12,6 +12,8 @@ from .core import ActuatorBox, PTSConfig
 @dataclass(frozen=True)
 class RobotSettings:
     task: str | None = None
+    train_config: str | None = None
+    checkpoint: str | None = None
     action_hz: float = 15.0
     replan_steps: float = 8.0
     rate_cap: float = 1.0

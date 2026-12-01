@@ -84,6 +84,49 @@ class AbsolutePosePath(IncrementPath):
         super().__init__(np.column_stack((np.diff(self.positions, axis=0), dr, grippers)))
         self._slerp = Slerp(np.arange(h + 1), self.rotations)
 
+    def position(self, p: float) -> np.ndarray:
+        """Absolute TCP position along the piecewise-linear predicted path."""
+        p = self._position(p)
+        index = min(int(p), self.horizon - 1)
+        alpha = p - index
+        return self.positions[index] + alpha * (self.positions[index + 1] - self.positions[index])
+
+    def closest_forward_point(
+        self,
+        query_position: np.ndarray,
+        start: float,
+        max_lookahead: float = 6.0,
+    ) -> tuple[float, np.ndarray]:
+        """Project query_position onto the forward piecewise-linear path [start, min(H, start + max_lookahead)].
+
+        Preserves legitimate forward tracking lead along the path while removing off-path
+        drift (e.g. Z-axis contact windup) and corner/turnaround overshoot.
+        """
+        query = np.asarray(query_position, dtype=np.float64)
+        start = self._position(start)
+        end = self._position(min(float(self.horizon), start + max(0.0, float(max_lookahead))))
+        knots = self.breakpoints(start, end)
+        best_p = start
+        best_pos = self.position(start)
+        best_d2 = float(np.sum((query - best_pos) ** 2))
+        for a, b in zip(knots[:-1], knots[1:]):
+            pa = self.position(float(a))
+            pb = self.position(float(b))
+            seg = pb - pa
+            len2 = float(np.dot(seg, seg))
+            if len2 <= 1e-18:
+                u = 0.0
+                cand = pa
+            else:
+                u = float(np.clip(np.dot(query - pa, seg) / len2, 0.0, 1.0))
+                cand = pa + u * seg
+            d2 = float(np.sum((query - cand) ** 2))
+            if d2 < best_d2 - 1e-15:
+                best_d2 = d2
+                best_p = float(a) + u * (float(b) - float(a))
+                best_pos = cand
+        return best_p, best_pos
+
     def orientation(self, p: float) -> Rotation:
         return self._slerp(self._position(p))
 

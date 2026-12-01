@@ -47,6 +47,8 @@ bash scripts/python.sh -m pts.run --task polish --mock --duration 3 --session po
 
 ## 校准、对照和记录
 
+固定 checkpoint、服务启动及论文语义对照见 [复现协议](docs/REPRODUCTION.md)。
+
 `pts.calibrate` 只处理已采集 CSV，不发运动命令。使用同一负载、控制频率和控制器设置，从静止测量六个平移方向的多个指令水平，记录 nominal/actual 位移；输入格式：
 
 ```text
